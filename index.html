@@ -982,12 +982,35 @@ try {
    ========================================================= */
 const THEMES = [
   { name: '松 林', needleLo: 0x04190b, needleHi: 0x2f6b27, snow: 0xfff3de, warm: 0xffb63f, crystal: 0xfff0c8, ball: 0xe22525, bloom: 0.63 },
-  { name: '冰 晶', needleLo: 0x103b5c, needleHi: 0x8ad2ff, snow: 0xfff8ef, warm: 0xffc46b, crystal: 0xe0f6ff, ball: 0xff3d5f, bloom: 0.62 },
-  { name: '玫 瑰', needleLo: 0xa8386c, needleHi: 0xffc2de, snow: 0xfff0f7, warm: 0xffcf9e, crystal: 0xffd9ec, ball: 0xff4d7c, bloom: 0.64 },
-  { name: '极 光', needleLo: 0x1fae8c, needleHi: 0x9bf7d8, snow: 0xeafff8, warm: 0xffe0a0, crystal: 0xd8fff2, ball: 0x7ef0ff, bloom: 0.62 },
-  { name: '鎏 金', needleLo: 0x7d4e05, needleHi: 0xffcf5e, snow: 0xffe9b6, warm: 0xffb038, crystal: 0xffd98a, ball: 0xd8382c, bloom: 0.70 },
-  { name: '绯 红', needleLo: 0xbd2f3a, needleHi: 0xffa8ae, snow: 0xffe8e6, warm: 0xffcf6b, crystal: 0xffd8d2, ball: 0xffb03a, bloom: 0.64 }
+  /* fx = 成字后文字粒子的专属特效；没写 fx 的主题走原来的圆软点，行为与 v16 完全一致。
+     冰晶：六芒雪花形（shape）+ 冷白锐闪（twinkle）+ 轻微浮动（drift，世界单位，约 0.4 格）。 */
+  { name: '冰 晶', needleLo: 0x103b5c, needleHi: 0x8ad2ff, snow: 0xfff8ef, warm: 0xffc46b, crystal: 0xe0f6ff, ball: 0xff3d5f, bloom: 0.62,
+    fx: { shape: 1, twinkle: 1, drift: 0.022, sizeK: 1.14 } },
+  /* 玫瑰：三向花瓣 + 中速柔闪 + 轻微绕动 */
+  { name: '玫 瑰', needleLo: 0xa8386c, needleHi: 0xffc2de, snow: 0xfff0f7, warm: 0xffcf9e, crystal: 0xffd9ec, ball: 0xff4d7c, bloom: 0.64,
+    fx: { shape: 2, twinkle: 0.55, drift: 0.016, sizeK: 1.08, dir: 0 } },
+  /* 极光：横向拉长 + 缓慢起伏 + 横向流动 */
+  { name: '极 光', needleLo: 0x1fae8c, needleHi: 0x9bf7d8, snow: 0xeafff8, warm: 0xffe0a0, crystal: 0xd8fff2, ball: 0x7ef0ff, bloom: 0.62,
+    fx: { shape: 3, twinkle: 0.40, drift: 0.026, sizeK: 1.04, dir: 0 } },
+  /* 鎏金：方片金箔 + 强闪 + 下沉 */
+  { name: '鎏 金', needleLo: 0x7d4e05, needleHi: 0xffcf5e, snow: 0xffe9b6, warm: 0xffb038, crystal: 0xffd98a, ball: 0xd8382c, bloom: 0.70,
+    fx: { shape: 4, twinkle: 0.75, drift: 0.018, sizeK: 1.12, dir: 1 } },
+  /* 绯红：圆点带外晕 + 呼吸变暗 + 上浮 */
+  { name: '绯 红', needleLo: 0xbd2f3a, needleHi: 0xffa8ae, snow: 0xffe8e6, warm: 0xffcf6b, crystal: 0xffd8d2, ball: 0xffb03a, bloom: 0.64,
+    fx: { shape: 5, twinkle: 0.50, drift: 0.020, sizeK: 1.08, dir: 2 } }
 ];
+/* 注意 l 不能给高：片元里 col = vColor * (0.55 + 0.9*a)，a 接近 1 时乘子接近 1.45，
+   l 给到 0.85 会被乘爆成纯白（实测六套核心 RGB 差只有 Δ10）。把 l 压到 0.62~0.68，
+   让红通道先溢出到 255、绿蓝留在低位，色相才透得出来。 */
+const TEXT_HUE = [
+  { h: 0.11, s: 0.35, l: 0.68 },
+  { h: 0.56, s: 0.70, l: 0.62 },
+  { h: 0.93, s: 0.64, l: 0.65 },
+  { h: 0.45, s: 0.70, l: 0.62 },
+  { h: 0.11, s: 0.88, l: 0.62 },
+  { h: 0.98, s: 0.72, l: 0.64 }
+];
+
 let themeIndex = 0;
 /* 支持 ?theme=3 这种写法直接指定默认主题，方便收藏某个配色 */
 (() => {
@@ -1134,30 +1157,99 @@ attribute float aPhase;
 uniform float uMix;
 uniform float uTime;
 uniform vec3  uColor;
+uniform float uTwinkle;   // 0 = 原来的慢呼吸；1 = 锐闪（冰晶）
+uniform float uDrift;     // 浮动幅度，世界单位；0 = 不动
+uniform float uSizeK;     // 点径倍率，默认 1
+uniform float uDir;       // 0 = 横向微摆；1 = 下沉；2 = 上浮
 varying vec3  vColor;
 varying float vAlpha;
 void main() {
   vec3 p = mix(aStart, position, uMix);      // 从空中飞向字形落点
+  /* 位移一律锁在半格（约 0.028 世界单位）以内，超过这个数笔画就散、字就糊 */
+  if (uDrift > 0.0001) {
+    float w = uTime * 0.85 + aPhase * 31.0;
+    if (uDir > 1.5) {                        /* 上浮：余烬、火星 */
+      p.y += (0.5 + 0.5 * sin(w * 0.55)) * uDrift * 1.4;
+      p.x += sin(w * 0.70) * uDrift * 0.5;
+    } else if (uDir > 0.5) {                 /* 下沉：金箔 */
+      p.y -= (0.5 + 0.5 * sin(w * 0.45)) * uDrift * 1.4;
+      p.x += cos(w * 0.60) * uDrift * 0.5;
+    } else {                                 /* 横向微摆：冰晶、极光 */
+      p.x += sin(w) * uDrift;
+      p.y += cos(w * 0.77) * uDrift * 0.7;
+    }
+  }
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * mv;
   float depth = clamp(-mv.z, 0.2, 500.0);
   /* 点径系数 155 → 100、上限 15 → 5：TEXT_DIST=30 时 155/30≈5.17 倍放大，
      实测点径 3.2~8.1 设备像素，笔画间隙被糊死。100/30≈3.33 落在 1.3~3.3 CSS px。 */
-  gl_PointSize = clamp(aSize * (100.0 / depth) * (0.30 + 0.95 * uMix), 0.0, 5.0);
+  gl_PointSize = clamp(aSize * (100.0 / depth) * (0.30 + 0.95 * uMix) * uSizeK, 0.0, 5.0 * uSizeK);
   float tw = 0.72 + 0.28 * sin(uTime * 2.2 + aPhase * 22.0);
+  /* 锐闪：把正弦压成尖峰（pow 2.2），峰值更亮、谷值更暗，像冰面反光而不是灯泡呼吸 */
+  if (uTwinkle > 0.001) {
+    float t2 = 0.5 + 0.5 * sin(uTime * 6.5 + aPhase * 53.0);
+    t2 = pow(t2, 2.2);
+    tw = mix(tw, 0.40 + 0.98 * t2, uTwinkle);
+  }
   vColor = uColor * tw;
   /* 透明度跟着 uMix 走，但要压一档：加色混合下满亮度会互相叠加 */
   vAlpha = uMix * 0.62;
 }`;
 
+/* 文字层自己的片元：每套主题一个点形。
+   uShape=0 时逐像素等于原来的 TREE_FRAG，uShape=1 是冰晶的六向微芒。 */
+const TEXT_FRAG = `
+uniform float uShape;
+varying vec3  vColor;
+varying float vAlpha;
+void main() {
+  vec2 uv = gl_PointCoord - 0.5;
+  float d = length(uv);
+  if (d > 0.5) discard;
+  float a;
+  if (uShape > 4.5) {                        /* 5 绯红：圆核 + 外晕，像余烬 */
+    a = pow(smoothstep(0.36, 0.0, d), 1.45);
+    a = clamp(a * 1.06, 0.0, 1.0);
+  } else if (uShape > 3.5) {                 /* 4 鎏金：方片金箔 */
+    vec2 q = abs(uv);
+    float sq = max(q.x, q.y);
+    a = pow(smoothstep(0.40, 0.14, sq), 1.35);
+  } else if (uShape > 2.5) {                 /* 3 极光：横向扁椭圆光带 */
+    float e = length(vec2(uv.x * 0.62, uv.y * 1.50));
+    a = pow(smoothstep(0.62, 0.0, e), 1.55);
+  } else if (uShape > 1.5) {                 /* 2 玫瑰：三向花瓣 */
+    float ang = atan(uv.y, uv.x);
+    float petal = 0.5 + 0.5 * cos(ang * 3.0 + 1.05);
+    a = pow(smoothstep(0.5, 0.0, d), 1.55) * (0.56 + 0.56 * petal);
+    a = clamp(a, 0.0, 1.0);
+  } else if (uShape > 0.5) {                 /* 1 冰晶：六向微芒 + 中心亮核 */
+    float ang = atan(uv.y, uv.x);
+    float spoke = 0.5 + 0.5 * cos(ang * 6.0);
+    float base = pow(smoothstep(0.5, 0.0, d), 1.75);
+    a = base * (0.60 + 0.52 * spoke) + 0.42 * smoothstep(0.18, 0.0, d);
+    a = clamp(a, 0.0, 1.0);
+  } else {                                   /* 0 松林：原来的圆软点 */
+    a = pow(smoothstep(0.5, 0.0, d), 1.55);
+  }
+  vec3 col = vColor * (0.55 + 0.9 * a);
+  gl_FragColor = vec4(col, a * vAlpha);
+}
+`;
+
 const textMat = new THREE.ShaderMaterial({
   uniforms: {
-    uMix:   { value: 0 },
-    uTime:  { value: 0 },
-    uColor: { value: new THREE.Color(0xfff6e6) }
+    uMix:     { value: 0 },
+    uTime:    { value: 0 },
+    uColor:   { value: new THREE.Color(0xfff6e6) },
+    uTwinkle: { value: 0 },
+    uDrift:   { value: 0 },
+    uSizeK:   { value: 1 },
+    uDir:     { value: 0 },
+    uShape:   { value: 0 }
   },
   vertexShader: TEXT_VERT,
-  fragmentShader: TREE_FRAG,
+  fragmentShader: TEXT_FRAG,
   transparent: true,
   depthWrite: false,
   blending: THREE.AdditiveBlending
@@ -1305,10 +1397,19 @@ function buildTextTargets(str) {
   return cnt;
 }
 
-/* 文字层配色：跟着主题走，往白里提一点，笔画才干净 */
+/* 文字层配色：跟着主题走，往白里提一点，笔画才干净。
+   同时把该主题的成字特效参数写进 shader；没配 fx 的主题一律回落到 v16 的原始形态。 */
 function refreshTextTheme() {
   const th = THEMES[themeIndex];
-  textMat.uniforms.uColor.value.setHex(th.snow).lerp(new THREE.Color(0xffffff), 0.55);
+  /* 直接用 HSL 定色：明度锁在高位保亮度，靠色相与饱和度拉开六套的差别 */
+  const hue = TEXT_HUE[themeIndex] || TEXT_HUE[0];
+  textMat.uniforms.uColor.value.setHSL(hue.h, hue.s, hue.l);
+  const fx = th.fx || {};
+  textMat.uniforms.uShape.value = fx.shape || 0;
+  textMat.uniforms.uTwinkle.value = fx.twinkle || 0;
+  textMat.uniforms.uDrift.value = fx.drift || 0;
+  textMat.uniforms.uSizeK.value = fx.sizeK || 1;
+  textMat.uniforms.uDir.value = fx.dir || 0;
 }
 refreshTextTheme();
 
