@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>camcheck</title>
+<style>body{background:#111;color:#0f0;font:15px/1.7 monospace;padding:18px;white-space:pre-wrap}</style>
+</head><body>
+<pre id="o">running...</pre>
+<script>
+/* 与 index.html 里 camScore / openCamera 的选择逻辑保持一致，用于验证实际会选哪台 */
+const CAM_VIRTUAL = /虚拟摄像头|virtual|nvidia broadcast|obs virtual|snap camera|droidcam|iriun|e2esoft|manycam|vcam|camo/i;
+const CAM_PREFER = /user facing|integrated|内置|内建|facetime|hd webcam|front/i;
+function camScore(d) {
+  if (!d || !d.deviceId) return -1e9;
+  const s = (d.label || '').toLowerCase();
+  let sc = 0;
+  if (!s) sc -= 2;
+  if (CAM_VIRTUAL.test(s)) sc -= 100;
+  if (CAM_PREFER.test(s)) sc += 20;
+  return sc;
+}
+(async () => {
+  const out = [];
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+    const curId = (stream.getVideoTracks()[0].getSettings() || {}).deviceId || '';
+    const curLbl = stream.getVideoTracks()[0].label || '(空)';
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    out.push('【默认给的是】' + curLbl);
+    out.push('');
+    out.push('【设备打分】');
+    devs.map(d => ({ d, s: camScore(d) }))
+        .sort((a, b) => b.s - a.s)
+        .forEach((x, i) => out.push((i + 1) + '. ' + x.s.toString().padStart(5) + '  ' + (x.d.label || '(无名字)') + (x.d.deviceId === curId ? '   ← 当前' : '')));
+    const best = devs.slice().sort((a, b) => camScore(b) - camScore(a))[0];
+    out.push('');
+    out.push('【按规则应选】' + (best.label || '(无名字)'));
+    out.push('【会切换吗】' + (best.deviceId !== curId && camScore(best) > camScore({ label: curLbl, deviceId: curId }) ? '会 → ' + (best.label || '') : '不会，保持当前'));
+    document.title = 'CAM:' + (best.label || '?').slice(0, 40);
+  } catch (e) {
+    out.push('ERROR ' + e.name + ' ' + e.message);
+    document.title = 'CAM:ERR ' + e.name;
+  } finally {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+  }
+  document.getElementById('o').textContent = out.join('\n');
+})();
+</script>
+</body></html>

@@ -307,7 +307,12 @@ void main() {
   float vis = max(grow, uTextMix);          // 成字时不受生长进度影响
   /* 成字时把点大小拉齐：原来每颗粒子大小差得多，笔画会显得毛躁 */
   float szBase = mix(aSize, 1.15, uTextMix * 0.78);
-  float sz = szBase * uSize * (1.0 + uScatter * 0.30) * (195.0 / depth) * vis * (1.0 + 0.50 * uTextMix);
+  /* 成字时要撤掉两处放大：uScatter 的 +30% 和 uTextMix 的 +50%，再压一档到约 0.45。
+     195/depth 在 TEXT_DIST=30 时是 6.5 倍，不压的话 6.5×1.3×1.5≈12.7 设备像素，
+     树层这一套 aText 粒子会把刚降下来的文字层重新糊回去。 */
+  float wordK = 1.0 - uTextMix;
+  float sz = szBase * uSize * (1.0 + uScatter * 0.30 * wordK) * (195.0 / depth) * vis
+             * (1.0 + 0.50 * wordK) * (1.0 - 0.55 * uTextMix);
   gl_PointSize = clamp(sz, 0.0, 15.0);
 
   /* 颜色由顶点色给出：针叶 / 积雪 / 暖灯 / 冰晶 / 彩球 / 树干 各有一套 */
@@ -315,7 +320,8 @@ void main() {
   vec3 base = aColor * tw * (1.0 + 0.35 * uTextMix);
   /* 成字时统一收敛到暖白，笔画才干净；留 12% 原色保留一点颗粒感 */
   vColor = mix(base, uTextColor * (0.92 + 0.26 * aPhase), uTextMix * 0.88);
-  vAlpha = (0.5 + 0.5 * aType) * vis;
+  /* 成字时整体再压一档透明度：树层粒子密，两套叠加会互相加亮 */
+  vAlpha = (0.5 + 0.5 * aType) * vis * (1.0 - 0.38 * uTextMix);
 }
 `;
 
@@ -1097,7 +1103,10 @@ const textCtx = textCanvas.getContext('2d', { willReadFrequently: true });
 /* ---------- 专用文字粒子层 ----------
    树本身只有一万多颗粒子，排三行字时每颗字分到的点太少、笔画会稀。
    这里再叠一层只用于成字的粒子：从四周飞进来，落点由同一套字形采样给出。 */
-const TEXT_N = IS_MOBILE ? 26000 : 34000;
+/* 文字层粒子数：26000/34000 → 5400/6800。
+   原来采样点只有约 4100，每点堆 11.3 颗粒子，加色混合后必然过曝；
+   STEP=2 让采样点升到约 9400，粒子数与点数接近 1:1，亮度才落得下来。 */
+const TEXT_N = IS_MOBILE ? 5400 : 6800;
 const textGeo = new THREE.BufferGeometry();
 const _tPos = new Float32Array(TEXT_N * 3);
 const _tSize = new Float32Array(TEXT_N);
@@ -1131,10 +1140,13 @@ void main() {
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * mv;
   float depth = clamp(-mv.z, 0.2, 500.0);
-  gl_PointSize = clamp(aSize * (155.0 / depth) * (0.30 + 0.95 * uMix), 0.0, 15.0);
+  /* 点径系数 155 → 100、上限 15 → 5：TEXT_DIST=30 时 155/30≈5.17 倍放大，
+     实测点径 3.2~8.1 设备像素，笔画间隙被糊死。100/30≈3.33 落在 1.3~3.3 CSS px。 */
+  gl_PointSize = clamp(aSize * (100.0 / depth) * (0.30 + 0.95 * uMix), 0.0, 5.0);
   float tw = 0.72 + 0.28 * sin(uTime * 2.2 + aPhase * 22.0);
   vColor = uColor * tw;
-  vAlpha = uMix;
+  /* 透明度跟着 uMix 走，但要压一档：加色混合下满亮度会互相叠加 */
+  vAlpha = uMix * 0.62;
 }`;
 
 const textMat = new THREE.ShaderMaterial({
@@ -1154,15 +1166,40 @@ textPoints.visible = false;
 textPoints.frustumCulled = false;
 scene.add(textPoints);
 
-/* 把一句话按字宽切成最多 4 行：优先按 \n，其次按标点，最后硬切 */
+/* 把一句话切成最多 4 行：优先按 \n，其次按标点，最后均分硬切。
+   v15 只按 \n 切，13 字长句没有换行符时字号会被压到 60~80px，
+   笔画细到采样不到、直接断裂 —— 这是功能性缺陷，不是审美问题。 */
 function layoutLines(ctx, str) {
+  const MAX_LINE = 9;                          // 单行最多 9 字，超过就折
+  const MAX_ROWS = 4;
+  const BREAK = '，。！？、；：,.!?;:';
   const raw = String(str || '').split('\n').map((s) => s.trim()).filter(Boolean);
   const out = [];
   for (const line of raw) {
-    if (out.length >= 4) break;
-    out.push(line);
+    if (out.length >= MAX_ROWS) break;
+    if (line.length <= MAX_LINE) { out.push(line); continue; }
+    /* 需要几行就均分几行，比「填满一行再折」更整齐 */
+    const rows = Math.min(Math.max(2, Math.ceil(line.length / MAX_LINE)), MAX_ROWS - out.length);
+    const per = Math.ceil(line.length / rows);
+    let rest = line;
+    for (let r = 0; r < rows && rest; r++) {
+      if (out.length >= MAX_ROWS) break;
+      let cut = (r === rows - 1) ? rest.length : Math.min(per, rest.length);
+      if (cut < rest.length) {
+        /* 往回找 2 个字内的标点，找到就在标点后断 */
+        for (let i = cut; i > cut - 3 && i > 1; i--) {
+          if (BREAK.indexOf(rest[i - 1]) >= 0) { cut = i; break; }
+        }
+        /* 别停在「的 / 地 / 得」这类虚词后面：它们必然后接名词，
+           停在这里就是断词（「…出口的 / 话今晚」）。吞掉下一个字再断。 */
+        if (cut < rest.length && '的地得之和与在把被'.indexOf(rest[cut - 1]) >= 0) cut += 1;
+      }
+      out.push(rest.slice(0, cut));
+      rest = rest.slice(cut);
+    }
+    if (rest && out.length < MAX_ROWS) out.push(rest);
   }
-  return out.slice(0, 4);
+  return out.slice(0, MAX_ROWS);
 }
 
 /** 把文字栅格化成粒子目标坐标，写进 treeGeo 的 aText 属性 */
@@ -1174,8 +1211,11 @@ function buildTextTargets(str) {
   if (!lines.length) { arr.fill(0); attr.needsUpdate = true; return 0; }
 
   /* 1) 自适应字号：从小到大撑满画布，短句也能占满屏 */
-  const gap = 1.34;
-  const setFont = (v) => { textCtx.font = '700 ' + v + 'px "PingFang SC","Microsoft YaHei","Hiragino Sans GB",sans-serif'; };
+  const gap = 1.45;
+  /* 楷体栈：Windows「KaiTi」/ iOS「Kaiti SC」/ 兜底 STKaiti、楷体。字重 400，
+     粗黑体笔画宽 14~18px，粒子化后必然糊成一坨，这是本次的主因。 */
+  const KAI_STACK = '"Kaiti SC","KaiTi","STKaiti","楷体","Kaiti TC","TW-Kai","Songti SC",serif';
+  const setFont = (v) => { textCtx.font = '400 ' + v + 'px ' + KAI_STACK; };
   let fs = 40;
   for (let v = 40; v <= 320; v += 4) {
     setFont(v);
@@ -1189,7 +1229,7 @@ function buildTextTargets(str) {
   /* 2) 画成白字黑底，便于按亮度取点 */
   textCtx.fillStyle = '#000';
   textCtx.fillRect(0, 0, TEXT_CW, TEXT_CH);
-  textCtx.font = '700 ' + fs + 'px "PingFang SC","Microsoft YaHei","Hiragino Sans GB",sans-serif';
+  textCtx.font = '400 ' + fs + 'px ' + KAI_STACK;
   textCtx.fillStyle = '#fff';
   textCtx.textAlign = 'center';
   textCtx.textBaseline = 'middle';
@@ -1198,7 +1238,9 @@ function buildTextTargets(str) {
 
   /* 3) 取笔画上的点 */
   const img = textCtx.getImageData(0, 0, TEXT_CW, TEXT_CH).data;
-  const STEP = 3;
+  /* STEP 3 → 2：1200×640 的网格从 400×213 提到 600×320，采样点约 2.25 倍。
+     楷体笔画比黑体细，靠提高采样分辨率补密度，而不是堆粒子数。 */
+  const STEP = 2;
   const cols = Math.floor(TEXT_CW / STEP), rows = Math.floor(TEXT_CH / STEP);
   const pts = [];
   for (let ry = 0; ry < rows; ry++) {
@@ -1212,8 +1254,10 @@ function buildTextTargets(str) {
   if (!cnt) { arr.fill(0); attr.needsUpdate = true; return 0; }
 
   /* 采样点比粒子还多的话，一定有采样点没被任何粒子占用 —— 笔画就会出现空洞。
-     按粒子数反推目标点数（每点约 3 颗粒子），再随机抽这么多点。 */
-  const target = Math.max(240, Math.floor(N / 3));
+     但 STEP=2 之后采样点约 9400，若仍按 N/3 截断，等于把刚提上去的采样率又扔掉。
+     这里改成「点数不超过采样总数，且每点至少分到 ~1.1 颗树粒子」：
+     过曝的主因是每点堆了 11 颗粒子，不是点数本身多。 */
+  const target = Math.max(240, Math.min(cnt, Math.floor(N * 0.9)));
   if (cnt > target) {
     for (let i = 0; i < target; i++) {
       const j = i + ((Math.random() * (cnt - i)) | 0);
@@ -1227,9 +1271,10 @@ function buildTextTargets(str) {
   /* 4) 映射到镜头前的一块平面 */
   const halfH = Math.tan((camera.fov * Math.PI) / 360) * TEXT_DIST;
   const halfW = halfH * camera.aspect;
-  let worldW = Math.min(halfW * 2 * 0.74, halfH * 2 * 0.74 * (TEXT_CW / TEXT_CH));
+  /* 版式占比 0.74 → 0.84：字块撑得更开，四周留白收窄但不贴边 */
+  let worldW = Math.min(halfW * 2 * 0.84, halfH * 2 * 0.84 * (TEXT_CW / TEXT_CH));
   let worldH = worldW * (TEXT_CH / TEXT_CW);
-  if (worldH > halfH * 2 * 0.74) { worldH = halfH * 2 * 0.74; worldW = worldH * (TEXT_CW / TEXT_CH); }
+  if (worldH > halfH * 2 * 0.84) { worldH = halfH * 2 * 0.84; worldW = worldH * (TEXT_CW / TEXT_CH); }
 
   const cellX = worldW / (TEXT_CW / STEP);
   const cellY = worldH / (TEXT_CH / STEP);
@@ -1237,8 +1282,9 @@ function buildTextTargets(str) {
   for (let i = 0; i < N; i++) {
     const k = (Math.random() * cnt) | 0;      // 随机取点：笔画越密，落到的粒子越多
     const px = pts[k * 2], py = pts[k * 2 + 1];
-    arr[i * 3]     = (px / TEXT_CW - 0.5) * worldW + (Math.random() - 0.5) * cellX * 0.55;
-    arr[i * 3 + 1] = LOOK_Y + (0.5 - py / TEXT_CH) * worldH + (Math.random() - 0.5) * cellY * 0.55;
+    /* 抖动 0.55 → 0.18：单格抖动原本超过一格（cellX），十颗粒子叠加就是一条雾带 */
+    arr[i * 3]     = (px / TEXT_CW - 0.5) * worldW + (Math.random() - 0.5) * cellX * 0.18;
+    arr[i * 3 + 1] = LOOK_Y + (0.5 - py / TEXT_CH) * worldH + (Math.random() - 0.5) * cellY * 0.18;
     arr[i * 3 + 2] = (Math.random() - 0.5) * 0.35;
   }
   attr.needsUpdate = true;
@@ -1249,8 +1295,9 @@ function buildTextTargets(str) {
   for (let i = 0; i < TEXT_N; i++) {
     const k = (Math.random() * cnt) | 0;
     const px = pts[k * 2], py = pts[k * 2 + 1];
-    tArr[i * 3]     = (px / TEXT_CW - 0.5) * worldW + (Math.random() - 0.5) * cellX * 0.42;
-    tArr[i * 3 + 1] = LOOK_Y + (0.5 - py / TEXT_CH) * worldH + (Math.random() - 0.5) * cellY * 0.42;
+    /* 第二处抖动同样收紧（0.42 → 0.14）：只改一处会出现「一层清晰一层毛」的重影 */
+    tArr[i * 3]     = (px / TEXT_CW - 0.5) * worldW + (Math.random() - 0.5) * cellX * 0.14;
+    tArr[i * 3 + 1] = LOOK_Y + (0.5 - py / TEXT_CH) * worldH + (Math.random() - 0.5) * cellY * 0.14;
     tArr[i * 3 + 2] = (Math.random() - 0.5) * 0.30;
   }
   textGeo.attributes.position.needsUpdate = true;
@@ -2178,8 +2225,8 @@ function animate() {
   }
   const tmx = state.textMix * state.textMix * (3 - 2 * state.textMix);  // 缓入缓出
   treeMat.uniforms.uTextMix.value = tmx;
-  /* 成字时把泛光压下来，否则白字被 bloom 撑成一团 */
-  if (bloomPass) bloomPass.strength = THEMES[themeIndex].bloom * (1 - 0.78 * tmx);
+  /* 成字时把泛光压下来，否则白字被 bloom 撑成一团（0.78 → 0.92：剩三成泛光才够白） */
+  if (bloomPass) bloomPass.strength = THEMES[themeIndex].bloom * (1 - 0.92 * tmx);
 
   /* 专用文字粒子层 */
   textPoints.visible = tmx > 0.015;
@@ -2328,6 +2375,11 @@ if (/[?&]selftest=1/.test(location.search)) (async () => {
     maxY = Math.max(maxY, arr[i + 1]);
   }
   ok('文字采样点 > 200', n > 200, 'pts=' + n);
+  /* —— v16 新增两条：字形变清晰是「采样更密 + 每点粒子更少」两手同时做的，
+     只提采样不提粒子数，就会重新过曝。这两条专门守住这个平衡。 */
+  ok('文字点数 ≥ 2000', n >= 2000, 'pts=' + n);
+  const perPt = (P.kind.length + TEXT_N) / Math.max(1, n);
+  ok('每点粒子数 ≤ 4', perPt <= 4, 'per=' + perPt.toFixed(2));
   ok('粒子目标已写入', nonZero > 1000, 'nonzero=' + nonZero);
   ok('文字水平居中', maxAbsX < 30, 'maxAbsX=' + maxAbsX.toFixed(2));
   ok('文字落在视线高度附近', Math.abs((minY + maxY) / 2 - LOOK_Y) < 3, 'cy=' + ((minY + maxY) / 2).toFixed(2));

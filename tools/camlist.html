@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>camlist</title>
+<style>body{background:#111;color:#0f0;font:16px/1.6 monospace;padding:20px;white-space:pre-wrap}</style>
+</head><body>
+<pre id="o">loading...</pre>
+<script>
+(async () => {
+  const out = [];
+  try {
+    const ds = await navigator.mediaDevices.enumerateDevices();
+    const v = ds.filter(d => d.kind === 'videoinput');
+    out.push('videoinput 数量 = ' + v.length);
+    v.forEach((d, i) => {
+      out.push('--- #' + (i + 1) + ' ---');
+      out.push('label  : ' + (d.label || '(空，未授权时 Chrome 会隐藏)'));
+      out.push('deviceId: ' + d.deviceId.slice(0, 12) + '...');
+      out.push('groupId : ' + d.groupId.slice(0, 12) + '...');
+    });
+    const a = ds.filter(d => d.kind === 'audioinput');
+    out.push('audioinput 数量 = ' + a.length);
+    out.push('securityContext = ' + window.isSecureContext);
+  } catch (e) {
+    out.push('ERROR: ' + e.name + ' ' + e.message);
+  }
+  document.getElementById('o').textContent = out.join('\n');
+})();
+</script>
+</body></html>

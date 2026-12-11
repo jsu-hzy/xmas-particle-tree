@@ -264,6 +264,7 @@ tArr[i*3]  = (px/TEXT_CW - 0.5) * worldW + (Math.random()-0.5) * cellX * 0.42;  
 
 ```
 detectHeart()                    // 手势阈值，一动就误判
+openCamera / camScore / CAM_STORE // 摄像头设备挑选：内置优先、虚拟/手机排最后，动它会退回“每次都拍手机”
 THEMES / applyTheme / recolor    // 主题系统
 showPhoto / hidePhoto / 抓取逻辑  // 照片
 music.mp3 / 音频节点
@@ -345,6 +346,17 @@ arr[i*3+1] = LOOK_Y + (0.5 - py / TEXT_CH) * worldH + (Math.random() - 0.5) * ce
 gl_PointSize = clamp(aSize * (155.0 / depth) * (0.30 + 0.95 * uMix), 0.0, 15.0);
 vAlpha = uMix;   // 要改成带透明度系数
 ```
+
+---
+
+## 12 · 变更记录（开工后追加）
+
+| 时间 | 谁 | 改动 | 对基线的影响 |
+|---|---|---|---|
+| 12-11 17:14 | 小w（原 agent） | `openCamera` 增加设备打分挑选：`camScore()` 把「虚拟摄像头 / NVIDIA Broadcast / 手机桥接」扣 100 分、「User Facing / 内置」加 20 分；选中结果存 `localStorage['xmas-cam-v1']`；新增 `?cam=关键词` 手动指定（如 `?cam=真我` 用回手机） | 当前基线**已包含**该补丁。它属于禁区，不需要也不允许接手方改动 |
+| 12-11 17:20 | 接手 AI | 字形精修 15 项，详见 `CHANGES.md` | 已核对与摄像头补丁共存，`git diff` 只含字形相关改动（+75/−23 行） |
+
+> 教训：交接期间不要在同一个 `index.html` 上并行改两件事。本次出现了一次「同步补丁把接手方的成果覆盖掉」，靠对方重写才恢复。后续如需再改同一文件，先 `git diff` 确认工作区归属。
 
 ---
 
