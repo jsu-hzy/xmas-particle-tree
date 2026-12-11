@@ -42,6 +42,7 @@
     border-radius: 14px; overflow: hidden; background: rgba(8,12,24,.55);
     border: 1px solid rgba(140,190,255,.18); backdrop-filter: blur(6px);
     box-shadow: 0 8px 40px rgba(0,0,0,.5); transition: opacity .4s; z-index: 6;
+    cursor: pointer;
   }
   #camwin.off { opacity: 0; pointer-events: none; }
   #video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); opacity: .42; }
@@ -1669,6 +1670,8 @@ const skelCanvas = document.getElementById('skel');
 const skelCtx = skelCanvas.getContext('2d');
 const camWin = document.getElementById('camwin');
 const camState = document.getElementById('camstate');
+/* 点摄像头小窗切换设备（安卓/iPad 上没有右键菜单，点击是最稳的入口） */
+camWin.addEventListener('click', () => { cycleCamera(); });
 
 const CONNECTIONS = [
   [0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],
@@ -1687,6 +1690,7 @@ function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z 
    并把选中的 deviceId 记下来，下次直接用它。
    偶尔想用回手机：地址栏加 ?cam=真我（关键词匹配设备名）即可。 */
 const CAM_STORE = 'xmas-cam-v1';
+const CAM_MANUAL = 'xmas-cam-manual-v1';
 const CAM_VIRTUAL = /虚拟摄像头|virtual|nvidia broadcast|obs virtual|snap camera|droidcam|iriun|e2esoft|manycam|vcam|camo/i;
 const CAM_PREFER = /user facing|integrated|内置|内建|facetime|hd webcam|front/i;
 
@@ -1705,54 +1709,90 @@ function camWanted() {
   return q ? q.toLowerCase() : '';
 }
 
-async function openCamera() {
+function camShort(d) {
+  return ((d && d.label) || '未命名摄像头').replace(/\s*\(.*?\)\s*/g, ' ').trim();
+}
+
+async function camDevices() {
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    return all.filter((d) => d.kind === 'videoinput');
+  } catch (e) {
+    return [];
+  }
+}
+
+async function openCamera(forceId) {
   try {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error('当前浏览器不支持摄像头，请改用最新版 Chrome / Edge');
     }
     const base = { width: { ideal: 640 }, height: { ideal: 480 } };
     const want = camWanted();
-    const saved = localStorage.getItem(CAM_STORE) || '';
+    const manual = localStorage.getItem(CAM_MANUAL) || '';
+    const autoSaved = localStorage.getItem(CAM_STORE) || '';
     let camSwitched = '';
     let stream;
-    if (want) {
-      /* 手动指定：按设备名关键词挑 */
-      let hit = null;
-      try {
-        const probe = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
-        hit = probe.find((d) => (d.label || '').toLowerCase().includes(want)) || null;
-      } catch (e) { hit = null; }
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: hit ? Object.assign({ deviceId: { exact: hit.deviceId } }, base) : base,
-        audio: false
-      });
-    } else {
-      /* 有记录就按记录要（ideal 不硬绑，设备换了也不会失败） */
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: saved ? Object.assign({ deviceId: { ideal: saved } }, base) : base,
-        audio: false
-      });
+
+    /* 关键改动：先枚举、先排序、再点名。
+       旧写法第一枪是「不写 deviceId」，等于把选择权交给浏览器的默认值 ——
+       而默认值可能正是系统里排第一的手机虚拟摄像头，于是手机先亮一下。
+       现在只要设备名可读（Chrome/Edge 在授权前后都会给 label），就直接点名要哪台。 */
+    const devs = await camDevices();
+    const ranked = devs.slice().sort((a, b) => camScore(b) - camScore(a));
+    const best = ranked[0] || null;
+    const readable = devs.some((d) => !!(d.label || ''));
+
+    let target = '';                          /* 空串 = 交给浏览器默认值 */
+    let targetWhy = '';
+    const exists = (id) => !!id && devs.some((d) => d.deviceId === id);
+    if (forceId && exists(forceId)) {
+      target = forceId; targetWhy = '手选';
+    } else if (want) {
+      const hit = devs.find((d) => (d.label || '').toLowerCase().includes(want));
+      if (hit) { target = hit.deviceId; targetWhy = '?cam='; }
+    } else if (exists(manual)) {
+      target = manual; targetWhy = '记住的手选';
+    } else if (exists(autoSaved) && camScore(devs.find((d) => d.deviceId === autoSaved)) >= 0) {
+      target = autoSaved; targetWhy = '上次自动';
+    } else if (readable && best && camScore(best) > 0) {
+      target = best.deviceId; targetWhy = '按名打分';
     }
 
-    /* 拿到的是虚拟摄像头、而系统里还有更好的，就换一台 —— 多数情况就是「别用手机」 */
+    const wanted = target ? Object.assign({ deviceId: { exact: target } }, base) : base;
     try {
-      const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
-      if (!want && devs.length > 1) {
-        const curId = ((stream.getVideoTracks()[0].getSettings() || {}).deviceId) || '';
-        const cur = devs.find((d) => d.deviceId === curId) || { deviceId: curId, label: '' };
-        const best = devs.slice().sort((a, b) => camScore(b) - camScore(a))[0];
-        if (best && best.deviceId && best.deviceId !== curId && camScore(best) > camScore(cur)) {
-          const alt = await navigator.mediaDevices.getUserMedia({
-            video: Object.assign({ deviceId: { exact: best.deviceId } }, base),
-            audio: false
-          });
-          stream.getTracks().forEach((t) => t.stop());
-          stream = alt;
-          camSwitched = best.label || '另一台';
-        }
+      stream = await navigator.mediaDevices.getUserMedia({ video: wanted, audio: false });
+    } catch (e) {
+      /* 点名失败（设备刚被拔掉 / 被占用）就退回默认，别让整页打不开摄像头 */
+      if (!target) throw e;
+      console.warn('[camera] 指定设备失败，退回默认：', e && e.message);
+      target = '';
+      stream = await navigator.mediaDevices.getUserMedia({ video: base, audio: false });
+    }
+
+    /* 兜底：如果最后拿到的仍是虚拟/手机类，而系统里还有更好的，换一次 */
+    try {
+      const devs2 = await camDevices();
+      const curId = ((stream.getVideoTracks()[0].getSettings() || {}).deviceId) || '';
+      const cur = devs2.find((d) => d.deviceId === curId) || { deviceId: curId, label: '' };
+      const alt = devs2.slice().sort((a, b) => camScore(b) - camScore(a))[0];
+      const curBad = camScore(cur) < 0;
+      if (!want && !forceId && curBad && alt && alt.deviceId && alt.deviceId !== curId && camScore(alt) > camScore(cur)) {
+        const altStream = await navigator.mediaDevices.getUserMedia({
+          video: Object.assign({ deviceId: { exact: alt.deviceId } }, base),
+          audio: false
+        });
+        stream.getTracks().forEach((t) => t.stop());
+        stream = altStream;
+        camSwitched = camShort(alt);
       }
       const fid = ((stream.getVideoTracks()[0].getSettings() || {}).deviceId) || '';
-      if (fid) localStorage.setItem(CAM_STORE, fid);
+      /* 自动模式下记住结果；手选结果记到另一个键，免得被下次自动覆盖 */
+      if (fid) {
+        if (targetWhy === '手选' || targetWhy === '?cam=') localStorage.setItem(CAM_MANUAL, fid);
+        else if (!manual) localStorage.setItem(CAM_STORE, fid);
+      }
+      console.info('[camera] 设备=' + camShort({ label: stream.getVideoTracks()[0].label }) + ' 来源=' + (targetWhy || '默认'));
     } catch (e) {
       /* 换设备失败就用原来那台，别让主流程挂掉 */
       console.warn('[camera] 自动选设备失败：', e && e.message);
@@ -1763,10 +1803,11 @@ async function openCamera() {
     cameraOn = true;
     camWin.classList.remove('off');
     /* 把实际用的设备名说一次，免得又以为在拍手机 */
-    const camLbl = (stream.getVideoTracks()[0].label || '').replace(/\s*\(.*?\)\s*/g, ' ').trim();
+    const camLbl = camShort({ label: stream.getVideoTracks()[0].label });
     if (camSwitched) toast('已避开虚拟摄像头 · 用的是 ' + camLbl);
-    else if (camLbl) console.info('[camera] 当前设备：' + camLbl);
     camState.textContent = '已开启 · 等待手势';
+    /* 鼠标悬停能看清在用哪台，点它可以换下一台 */
+    camWin.title = '当前摄像头：' + camLbl + '\n点这里切换下一台';
     return true;
   } catch (err) {
     cameraOn = false;
@@ -1787,6 +1828,34 @@ async function openCamera() {
     toast(why);
     return false;
   }
+}
+
+/* 点摄像头小窗 = 换下一台设备。手机虚拟摄像头永远排最后，
+   真要用它，点两次就能轮到，不需要改地址栏。 */
+let camCycleIdx = -1;
+async function cycleCamera(ev) {
+  if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+  const devs = await camDevices();
+  if (!devs.length) { toast('没有可切换的摄像头'); return; }
+  let curId = '';
+  try {
+    if (cameraOn && videoEl.srcObject) {
+      const t0 = videoEl.srcObject.getVideoTracks()[0];
+      curId = (t0 && t0.getSettings && t0.getSettings().deviceId) || '';
+    }
+  } catch (e) { curId = ''; }
+  camCycleIdx = devs.findIndex((d) => d.deviceId === curId);
+  camCycleIdx = (camCycleIdx + 1) % devs.length;
+  const d = devs[camCycleIdx];
+  try {
+    if (videoEl.srcObject) videoEl.srcObject.getTracks().forEach((t) => t.stop());
+  } catch (e) {}
+  videoEl.srcObject = null;
+  /* 先清掉自动记录，否则手动选择会被「上次自动」压住 */
+  localStorage.removeItem(CAM_STORE);
+  localStorage.setItem(CAM_MANUAL, d.deviceId);
+  const ok = await openCamera(d.deviceId);
+  if (ok) toast('已切换：' + camShort(d) + '（' + (camCycleIdx + 1) + '/' + devs.length + '，点小窗继续切）');
 }
 
 async function loadHands() {
