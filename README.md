@@ -1,7 +1,9 @@
-# 🎄 lucian-peng-christmas-tree
+# 🎄 粒子圣诞树 · Xmas Particle Tree
 
 > 一棵会发光、也会听你话的粒子圣诞树。
 > Three.js 着色器粒子 + MediaPipe 手势识别，单文件 HTML，不需要编译、不需要后端。
+
+**来源**：基于 [peng-yintong/lucian-merry-christmas](https://gitee.com/peng-yintong/lucian-merry-christmas) 二次开发。原项目声明「代码可自由参考」，本仓库沿用同样的开放态度，在其基础上重做了中文字形渲染与六套主题专属粒子特效，改动明细见 [CHANGES.md](CHANGES.md)。
 
 
 
@@ -186,25 +188,18 @@ lucian-peng-christmas-tree/
 
 ***
 
-## 📤 怎么把这份代码推上 Gitee
+## 📤 推送到 GitHub
 
-**最快：双击&#x20;**`一键推送到Gitee.bat`，脚本会依次完成初始化、提交、关联远程、推送。
-
-前置条件只有一个：电脑上装了 Git（[https://git-scm.com/download/win](https://git-scm.com/download/win)）。没装的话脚本会提示你去装。
-
-手动版命令（想在任意目录里做，就按这个顺序敲）：
+先在 GitHub 新建一个**空仓库**（**不要**勾选「初始化 README」），然后在本地执行：
 
 
 
 ```
-git config --global user.name  "彭胤桐"
-git config --global user.email "17965615+peng-yintong@user.noreply.gitee.com"
-
 git init
 git add -A
 git commit -m "feat: 粒子圣诞树 v1.0"
 git branch -M master
-git remote add origin https://gitee.com/peng-yintong/lucian-peng-christmas-tree.git
+git remote add origin git@github.com:jsu-hzy/xmas-particle-tree.git
 git push -u origin master
 ```
 
@@ -212,13 +207,11 @@ git push -u origin master
 
 
 
-* 先在 Gitee 上建好**空仓库**（名称 `lucian-peng-christmas-tree`，**不要**勾选「初始化 README」），否则推送会因为远端已有提交被拒
+* 仓库里有个约 25MB 的 `hands_assets.js`（离线手势模型），首次推送会慢一点，属于正常现象
 
-* 首次推送弹窗登录时，密码填 **私人令牌**（[gitee.com](https://gitee.com) → 设置 → 私人令牌，勾 `projects`），不是登录密码
+* `lib/` 目录必须一起提交，否则网页白屏、隔空手势失效
 
-* 仓库里有个约 25MB 的 `hands_assets.js`，首次推送会慢一点，属于正常现象
-
-* 推上去之后想要一个能直接打开的网址：仓库页 → 服务 → **Gitee Pages** → 启动，入口就是 `index.html`
+* 想要一个能直接打开的网址：仓库 Settings → Pages → Source 选分支根目录，入口就是 `index.html`
 
 
 
@@ -260,4 +253,9 @@ git push -u origin master
 
 ## 📄 说明
 
-个人项目，代码可自由参考。背景音乐来自公共素材，商用请自行确认授权。
+本项目基于 [peng-yintong/lucian-merry-christmas](https://gitee.com/peng-yintong/lucian-merry-christmas) 二次开发。原作者声明「代码可自由参考」，本仓库沿用同样态度：代码可自由参考、修改、改造。
+
+- 原项目版权归原作者所有
+- 本仓库新增改动（中文字形渲染、六套主题专属粒子特效、成字态粒子排布等）同样可自由参考
+- `lib/` 内为第三方依赖：Three.js（MIT License）、MediaPipe Hands（Apache-2.0），遵循各自许可
+- 背景音乐不在本仓库内，商用请自行确认授权
